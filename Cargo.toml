@@ -1,0 +1,47 @@
+[package]
+name = "jubbio-rs"
+version = "0.4.0"
+edition = "2021"
+description = "Unofficial asynchronous Rust SDK for the Jubbio platform"
+license = "MIT"
+repository = "https://github.com/Burak24-jpg/jubbio-rs"
+readme = "README.md"
+keywords = ["jubbio", "bot", "sdk", "async", "gateway"]
+categories = ["api-bindings", "asynchronous"]
+exclude = [".github/"]
+
+[features]
+default = ["gateway"]
+gateway = ["dep:tokio-tungstenite", "dep:futures-util"]
+# Downloads and links the native LiveKit WebRTC library.
+voice = ["gateway", "dep:livekit", "tokio/io-util"]
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"], optional = true }
+futures-util = { version = "0.3", optional = true }
+url = "2"
+livekit = { version = "0.15", features = ["rustls-tls-webpki-roots"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread"] }
+
+[[example]]
+name = "gateway_bot"
+required-features = ["gateway"]
+
+[[example]]
+name = "ticket_bot"
+required-features = ["gateway"]
+
+[[example]]
+name = "voice_bot"
+required-features = ["voice"]
+
+[[test]]
+name = "gateway"
+required-features = ["gateway"]
