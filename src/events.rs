@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -80,13 +82,14 @@ pub type EventHandler = Box<dyn Fn(GatewayEvent) + Send + Sync + 'static>;
 /// A small event registry. Handlers run synchronously, so spawn a task for async work.
 #[derive(Default)]
 pub struct EventEmitter {
-    handlers: std::collections::HashMap<String, Vec<EventHandler>>,
+    handlers: HashMap<String, Vec<EventHandler>>,
 }
 
 impl EventEmitter {
     pub fn new() -> Self {
         Self::default()
     }
+
     pub fn on<F>(&mut self, event: impl Into<String>, handler: F)
     where
         F: Fn(GatewayEvent) + Send + Sync + 'static,
@@ -96,6 +99,7 @@ impl EventEmitter {
             .or_default()
             .push(Box::new(handler));
     }
+
     pub fn emit(&self, event: GatewayEvent) {
         if let Some(list) = self.handlers.get(&event.name) {
             for handler in list {

@@ -121,25 +121,13 @@ impl GatewayBuilder {
     }
 
     /// Runs sessions until the gateway ends the connection for good.
-    async fn run(
-        &self,
-        events: &EventSender,
-        commands: &mut mpsc::UnboundedReceiver<Value>,
-    ) -> Option<Error> {
+    async fn run(&self, events: &EventSender, commands: &mut CommandQueue) -> Option<Error> {
         let mut attempts = 0;
         loop {
-            let end = match timeout(READY_TIMEOUT, GatewayConnection::connect(&self.url)).await {
-                Ok(Ok(connection)) => {
-                    self.session(connection, events, commands, &mut attempts)
-                        .await
-                }
-                Ok(Err(error)) => SessionEnd::Retry(error),
-                Err(_) => SessionEnd::retry("timed out while connecting"),
-            };
-            match end {
-                SessionEnd::Finished => return None,
-                SessionEnd::Fatal(error) => return Some(error),
-                SessionEnd::Retry(error) => {
+            match self.session(events, commands, &mut attempts).await {
+                Ok(()) => return None,
+                Err(Disconnect::Fatal(error)) => return Some(error),
+                Err(Disconnect::Retry(error)) => {
                     if attempts == MAX_RECONNECT_ATTEMPTS {
                         return Some(error);
                     }
@@ -150,116 +138,61 @@ impl GatewayBuilder {
         }
     }
 
-    /// Drives one connection. `attempts` is reset once the session is READY.
+    /// Connects and stays connected until something goes wrong. `Ok` means the gateway
+    /// closed the connection normally. `attempts` is reset once the session is READY.
     async fn session(
         &self,
-        mut connection: GatewayConnection,
         events: &EventSender,
-        commands: &mut mpsc::UnboundedReceiver<Value>,
+        commands: &mut CommandQueue,
         attempts: &mut u32,
-    ) -> SessionEnd {
-        let mut sequence: Option<u64> = None;
-        let mut heartbeat: Option<(Duration, Instant)> = None;
-        let mut received_since_heartbeat = true;
-        let mut identify_at: Option<Instant> = None;
-        let mut ready_deadline = Some(Instant::now() + READY_TIMEOUT);
+    ) -> std::result::Result<(), Disconnect> {
+        let mut connection = timeout(READY_TIMEOUT, GatewayConnection::connect(&self.url))
+            .await
+            .map_err(|_| Disconnect::retry("timed out while connecting"))??;
+        let mut session = Session::new();
 
         loop {
-            let now = Instant::now();
             let frame = tokio::select! {
-                frame = connection.next_frame() => match frame {
-                    Ok(frame) => frame,
-                    Err(error) => return SessionEnd::Retry(error),
-                },
-                _ = sleep_until(heartbeat.map_or(now, |(_, at)| at)), if heartbeat.is_some() => {
-                    // Every heartbeat is acknowledged, so silence means a dead connection.
-                    if !received_since_heartbeat {
-                        return SessionEnd::retry("gateway stopped responding to heartbeats");
-                    }
-                    received_since_heartbeat = false;
-                    if let Some((interval, at)) = &mut heartbeat {
-                        *at = Instant::now() + *interval;
-                    }
-                    let payload = json!({ "op": opcode::HEARTBEAT, "d": sequence });
-                    if let Err(error) = connection.send_json(&payload).await {
-                        return SessionEnd::Retry(error);
-                    }
+                frame = connection.next_frame() => frame?,
+                _ = wait_until(session.heartbeat_at) => {
+                    let heartbeat = session.heartbeat()?;
+                    connection.send_json(&heartbeat).await?;
                     continue;
                 }
-                _ = sleep_until(identify_at.unwrap_or(now)), if identify_at.is_some() => {
-                    identify_at = None;
-                    if let Err(error) = connection.send_json(&self.identify()).await {
-                        return SessionEnd::Retry(error);
-                    }
+                _ = wait_until(session.identify_at) => {
+                    session.identify_at = None;
+                    connection.send_json(&self.identify()).await?;
                     continue;
                 }
-                Some(command) = commands.recv(), if ready_deadline.is_none() => {
-                    if let Err(error) = connection.send_json(&command).await {
-                        return SessionEnd::Retry(error);
-                    }
-                    continue;
+                _ = wait_until(session.ready_deadline) => {
+                    return Err(Disconnect::retry("timed out waiting for READY"));
                 }
-                _ = sleep_until(ready_deadline.unwrap_or(now)), if ready_deadline.is_some() => {
-                    return SessionEnd::retry("timed out waiting for READY");
+                Some(command) = commands.recv(), if session.is_ready() => {
+                    connection.send_json(&command).await?;
+                    continue;
                 }
             };
 
             let text = match frame {
                 Frame::Text(text) => text,
-                Frame::Closed(None) => {
-                    return SessionEnd::retry("connection closed without a close code")
-                }
-                Frame::Closed(Some((1000, _))) => return SessionEnd::Finished,
+                Frame::Closed(Some((1000, _))) => return Ok(()),
                 Frame::Closed(Some((code, reason))) => {
-                    return SessionEnd::from_code(code.into(), reason)
+                    return Err(Disconnect::from_code(code.into(), reason))
+                }
+                Frame::Closed(None) => {
+                    return Err(Disconnect::retry("connection closed without a close code"))
                 }
             };
-            received_since_heartbeat = true;
+            session.heard_back = true;
 
             // One frame can carry several newline-separated payloads.
             for line in text.lines().filter(|line| !line.trim().is_empty()) {
-                let payload: Payload = match serde_json::from_str(line) {
-                    Ok(payload) => payload,
-                    Err(error) => return SessionEnd::Retry(error.into()),
-                };
-                sequence = payload.s.or(sequence);
-
-                match payload.op {
-                    opcode::HELLO => {
-                        let interval = match payload.d["heartbeat_interval"].as_u64() {
-                            Some(ms) if ms > 0 => Duration::from_millis(ms),
-                            _ => return SessionEnd::retry("HELLO has no heartbeat interval"),
-                        };
-                        heartbeat = Some((interval, Instant::now() + interval));
-                        identify_at = Some(Instant::now());
+                let payload = serde_json::from_str(line).map_err(Error::from)?;
+                if let Some(event) = session.receive(payload)? {
+                    if event.name == "READY" {
+                        *attempts = 0;
                     }
-                    opcode::DISPATCH => {
-                        let name = payload.t.unwrap_or_default();
-                        if name == "READY" {
-                            *attempts = 0;
-                            ready_deadline = None;
-                        }
-                        let _ = events.send(Ok(GatewayEvent {
-                            name,
-                            data: payload.d,
-                        }));
-                    }
-                    opcode::INVALID_SESSION => {
-                        if let Some(code) = payload.d["code"].as_u64() {
-                            let reason = payload.d["message"].as_str().unwrap_or_default();
-                            let end = SessionEnd::from_code(code, reason.to_owned());
-                            if matches!(end, SessionEnd::Fatal(_)) {
-                                return end;
-                            }
-                        }
-                        let at = Instant::now() + REIDENTIFY_DELAY;
-                        identify_at = Some(at);
-                        ready_deadline = Some(at + READY_TIMEOUT);
-                    }
-                    opcode::RECONNECT => {
-                        return SessionEnd::retry("gateway requested a reconnect");
-                    }
-                    _ => {}
+                    let _ = events.send(Ok(event));
                 }
             }
         }
@@ -278,6 +211,103 @@ impl GatewayBuilder {
 }
 
 type EventSender = mpsc::UnboundedSender<Result<GatewayEvent>>;
+type CommandQueue = mpsc::UnboundedReceiver<Value>;
+
+/// What we need to remember about the current connection.
+struct Session {
+    sequence: Option<u64>,
+    heartbeat_interval: Duration,
+    heartbeat_at: Option<Instant>,
+    /// Whether anything arrived since the last heartbeat.
+    heard_back: bool,
+    identify_at: Option<Instant>,
+    /// Set until READY arrives.
+    ready_deadline: Option<Instant>,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            sequence: None,
+            heartbeat_interval: Duration::ZERO,
+            heartbeat_at: None,
+            heard_back: true,
+            identify_at: None,
+            ready_deadline: Some(Instant::now() + READY_TIMEOUT),
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.ready_deadline.is_none()
+    }
+
+    /// Schedules the next heartbeat and returns the one to send now.
+    fn heartbeat(&mut self) -> std::result::Result<Value, Disconnect> {
+        // Every heartbeat is acknowledged, so silence means a dead connection.
+        if !self.heard_back {
+            return Err(Disconnect::retry(
+                "gateway stopped responding to heartbeats",
+            ));
+        }
+        self.heard_back = false;
+        self.heartbeat_at = Some(Instant::now() + self.heartbeat_interval);
+        Ok(json!({ "op": opcode::HEARTBEAT, "d": self.sequence }))
+    }
+
+    /// Handles one payload and returns the event in it, if there is one.
+    fn receive(
+        &mut self,
+        payload: Payload,
+    ) -> std::result::Result<Option<GatewayEvent>, Disconnect> {
+        self.sequence = payload.s.or(self.sequence);
+
+        match payload.op {
+            opcode::HELLO => {
+                let interval = payload.d["heartbeat_interval"].as_u64().unwrap_or(0);
+                if interval == 0 {
+                    return Err(Disconnect::retry("HELLO has no heartbeat interval"));
+                }
+                let now = Instant::now();
+                self.heartbeat_interval = Duration::from_millis(interval);
+                self.heartbeat_at = Some(now + self.heartbeat_interval);
+                self.identify_at = Some(now);
+            }
+            opcode::DISPATCH => {
+                let name = payload.t.unwrap_or_default();
+                if name == "READY" {
+                    self.ready_deadline = None;
+                }
+                return Ok(Some(GatewayEvent {
+                    name,
+                    data: payload.d,
+                }));
+            }
+            opcode::INVALID_SESSION => {
+                if let Some(code) = payload.d["code"].as_u64() {
+                    let reason = payload.d["message"].as_str().unwrap_or_default();
+                    let error = Disconnect::from_code(code, reason.to_owned());
+                    if matches!(error, Disconnect::Fatal(_)) {
+                        return Err(error);
+                    }
+                }
+                let at = Instant::now() + REIDENTIFY_DELAY;
+                self.identify_at = Some(at);
+                self.ready_deadline = Some(at + READY_TIMEOUT);
+            }
+            opcode::RECONNECT => return Err(Disconnect::retry("gateway requested a reconnect")),
+            _ => {}
+        }
+        Ok(None)
+    }
+}
+
+/// Never finishes if there is nothing to wait for.
+async fn wait_until(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
 
 /// A running gateway connection. Dropping it disconnects.
 ///
@@ -351,13 +381,19 @@ struct Payload {
     t: Option<String>,
 }
 
-enum SessionEnd {
-    Finished,
+/// Why a connection ended, and whether trying again makes sense.
+enum Disconnect {
     Retry(Error),
     Fatal(Error),
 }
 
-impl SessionEnd {
+impl From<Error> for Disconnect {
+    fn from(error: Error) -> Self {
+        Self::Retry(error)
+    }
+}
+
+impl Disconnect {
     fn retry(message: &str) -> Self {
         Self::Retry(Error::WebSocket(message.to_owned()))
     }

@@ -10,6 +10,7 @@ impl<T> Collector<T> {
         let (sender, receiver) = mpsc::channel(capacity);
         (sender, Self { receiver })
     }
+
     pub async fn next(&mut self) -> Option<T> {
         self.receiver.recv().await
     }

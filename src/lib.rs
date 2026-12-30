@@ -8,6 +8,8 @@ pub mod collectors;
 pub mod error;
 pub mod events;
 mod guilds;
+mod interactions;
+mod messages;
 pub mod models;
 pub mod permissions;
 pub mod rest;

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -14,7 +16,7 @@ pub struct Message {
     pub guild_id: Option<String>,
     pub author: Option<User>,
     #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, Value>,
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -27,7 +29,7 @@ pub struct User {
     #[serde(default)]
     pub bot: bool,
     #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, Value>,
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -36,7 +38,7 @@ pub struct Guild {
     pub id: Option<String>,
     pub name: Option<String>,
     #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, Value>,
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -55,7 +57,7 @@ pub struct Channel {
     #[serde(default, deserialize_with = "optional_id")]
     pub parent_id: Option<String>,
     #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, Value>,
+    pub extra: HashMap<String, Value>,
 }
 
 impl Channel {
@@ -115,7 +117,7 @@ pub struct Role {
     #[serde(default, deserialize_with = "optional_id")]
     pub permissions: Option<String>,
     #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, Value>,
+    pub extra: HashMap<String, Value>,
 }
 
 /// Data of the `READY` event.
@@ -147,7 +149,7 @@ pub struct Member {
     #[serde(default, deserialize_with = "optional_id")]
     pub permissions: Option<String>,
     #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, Value>,
+    pub extra: HashMap<String, Value>,
 }
 
 impl Member {
@@ -271,7 +273,7 @@ pub struct Interaction {
     /// The message that the clicked component is on.
     pub message: Option<Box<Message>>,
     #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, Value>,
+    pub extra: HashMap<String, Value>,
 }
 
 impl Interaction {

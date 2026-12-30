@@ -9,16 +9,13 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::{
-    rest::{seg, RestClient},
-    Ban, Channel, Error, Guild, Member, MemberPage, Message, PermissionOverwrite, Result, Role,
+    rest::{guild_path, seg, RestClient},
+    Ban, Channel, Error, Guild, Member, MemberPage, PermissionOverwrite, Result, Role,
 };
-
-const NO_BODY: Option<&Value> = None;
 
 impl RestClient {
     pub async fn get_guild(&self, guild: &str) -> Result<Guild> {
-        self.request(Method::GET, &guild_path(guild, &[]), NO_BODY)
-            .await
+        self.get(&guild_path(guild, &[])).await
     }
 
     // ---- Channels ----
@@ -27,7 +24,7 @@ impl RestClient {
     /// list here, with each group's ID in its channels' `category_id`.
     pub async fn get_guild_channels(&self, guild: &str) -> Result<Vec<Channel>> {
         let path = guild_path(guild, &["channels"]);
-        let entries: Vec<Value> = self.request(Method::GET, &path, NO_BODY).await?;
+        let entries: Vec<Value> = self.get(&path).await?;
         let mut channels = Vec::new();
 
         for mut entry in entries {
@@ -63,8 +60,7 @@ impl RestClient {
         if let Some(parent) = object.remove("parent_id") {
             object.entry("category_id").or_insert(parent);
         }
-        self.request(Method::POST, &guild_path(guild, &["channels"]), Some(&body))
-            .await
+        self.post(&guild_path(guild, &["channels"]), &body).await
     }
 
     /// Changes a channel, for example its `name`, `topic` or `slowmode_seconds`.
@@ -75,18 +71,18 @@ impl RestClient {
         payload: &Value,
     ) -> Result<Channel> {
         let path = guild_path(guild, &["channels", channel]);
-        self.request(Method::PATCH, &path, Some(payload)).await
+        self.patch(&path, payload).await
     }
 
     /// Deletes a channel and all its messages. This can't be undone.
     pub async fn delete_channel(&self, guild: &str, channel: &str) -> Result<()> {
         let path = guild_path(guild, &["channels", channel]);
-        self.request_empty(Method::DELETE, &path, NO_BODY).await
+        self.delete(&path).await
     }
 
     pub async fn delete_category(&self, guild: &str, category: &str) -> Result<()> {
         let path = guild_path(guild, &["categories", category]);
-        self.request_empty(Method::DELETE, &path, NO_BODY).await
+        self.delete(&path).await
     }
 
     /// Sets what one role or member may do in a channel.
@@ -103,19 +99,14 @@ impl RestClient {
     /// Removes the overwrite of a role or member from a channel.
     pub async fn delete_channel_permission(&self, channel: &str, overwrite: &str) -> Result<()> {
         let path = overwrite_path(channel, overwrite);
-        self.request_empty(Method::DELETE, &path, NO_BODY).await
-    }
-
-    pub async fn get_pinned_messages(&self, guild: &str, channel: &str) -> Result<Vec<Message>> {
-        let path = guild_path(guild, &["channels", channel, "pins"]);
-        self.request(Method::GET, &path, NO_BODY).await
+        self.delete(&path).await
     }
 
     // ---- Members ----
 
     pub async fn get_member(&self, guild: &str, user: &str) -> Result<Member> {
         let path = guild_path(guild, &["members", user]);
-        self.request(Method::GET, &path, NO_BODY).await
+        self.get(&path).await
     }
 
     /// Gets one page of up to `limit` (at most 1000) members. Pass the previous page's
@@ -131,13 +122,13 @@ impl RestClient {
         if let Some(cursor) = cursor {
             path.push_str(&format!("&cursor={}", seg(cursor)));
         }
-        self.request(Method::GET, &path, NO_BODY).await
+        self.get(&path).await
     }
 
     /// Changes a member: `nick`, `roles` (replaces all), `mute`, `deaf` or `channel_id`.
     pub async fn edit_member(&self, guild: &str, user: &str, payload: &Value) -> Result<Member> {
         let path = guild_path(guild, &["members", user]);
-        self.request(Method::PATCH, &path, Some(payload)).await
+        self.patch(&path, payload).await
     }
 
     /// Stops a member from talking for `duration`. Needs `MODERATE_MEMBERS`.
@@ -167,7 +158,7 @@ impl RestClient {
     /// Kicks a member. They can come back with an invite. Needs `KICK_MEMBERS`.
     pub async fn kick_member(&self, guild: &str, user: &str, reason: Option<&str>) -> Result<()> {
         let path = guild_path(guild, &["members", user]) + &reason_query(reason);
-        self.request_empty(Method::DELETE, &path, NO_BODY).await
+        self.delete(&path).await
     }
 
     /// Bans a user and deletes their messages from the last `delete_messages` (at most
@@ -187,42 +178,38 @@ impl RestClient {
 
     pub async fn unban_member(&self, guild: &str, user: &str, reason: Option<&str>) -> Result<()> {
         let path = guild_path(guild, &["bans", user]) + &reason_query(reason);
-        self.request_empty(Method::DELETE, &path, NO_BODY).await
+        self.delete(&path).await
     }
 
     pub async fn get_bans(&self, guild: &str) -> Result<Vec<Ban>> {
-        self.request(Method::GET, &guild_path(guild, &["bans"]), NO_BODY)
-            .await
+        self.get(&guild_path(guild, &["bans"])).await
     }
 
     /// Gets one ban; fails with a 404 [`Error::Api`] if the user is not banned.
     pub async fn get_ban(&self, guild: &str, user: &str) -> Result<Ban> {
-        self.request(Method::GET, &guild_path(guild, &["bans", user]), NO_BODY)
-            .await
+        self.get(&guild_path(guild, &["bans", user])).await
     }
 
     // ---- Roles ----
 
     pub async fn get_roles(&self, guild: &str) -> Result<Vec<Role>> {
-        self.request(Method::GET, &guild_path(guild, &["roles"]), NO_BODY)
-            .await
+        self.get(&guild_path(guild, &["roles"])).await
     }
 
     /// Creates a role from `name`, `color`, `hoist`, `mentionable` and `permissions`
     /// (the bits as a string). Needs `MANAGE_ROLES`.
     pub async fn create_role(&self, guild: &str, payload: &Value) -> Result<Role> {
-        self.request(Method::POST, &guild_path(guild, &["roles"]), Some(payload))
-            .await
+        self.post(&guild_path(guild, &["roles"]), payload).await
     }
 
     pub async fn edit_role(&self, guild: &str, role: &str, payload: &Value) -> Result<Role> {
         let path = guild_path(guild, &["roles", role]);
-        self.request(Method::PATCH, &path, Some(payload)).await
+        self.patch(&path, payload).await
     }
 
     pub async fn delete_role(&self, guild: &str, role: &str) -> Result<()> {
         let path = guild_path(guild, &["roles", role]);
-        self.request_empty(Method::DELETE, &path, NO_BODY).await
+        self.delete(&path).await
     }
 
     pub async fn add_member_role(
@@ -233,7 +220,7 @@ impl RestClient {
         reason: Option<&str>,
     ) -> Result<()> {
         let path = guild_path(guild, &["members", user, "roles", role]) + &reason_query(reason);
-        self.request_empty(Method::PUT, &path, NO_BODY).await
+        self.put(&path).await
     }
 
     pub async fn remove_member_role(
@@ -244,10 +231,18 @@ impl RestClient {
         reason: Option<&str>,
     ) -> Result<()> {
         let path = guild_path(guild, &["members", user, "roles", role]) + &reason_query(reason);
-        self.request_empty(Method::DELETE, &path, NO_BODY).await
+        self.delete(&path).await
     }
 
     // ---- Invites, webhooks and the rest ----
+
+    pub async fn get_invite(&self, code: &str) -> Result<Value> {
+        self.get(&format!("/bot/invites/{}", seg(code))).await
+    }
+
+    pub async fn delete_invite(&self, code: &str) -> Result<()> {
+        self.delete(&format!("/bot/invites/{}", seg(code))).await
+    }
 
     /// Creates an invite; `payload` may set `max_age`, `max_uses`, `temporary` and `unique`.
     pub async fn create_invite(
@@ -257,33 +252,45 @@ impl RestClient {
         payload: &Value,
     ) -> Result<Value> {
         let path = guild_path(guild, &["channels", channel, "invites"]);
-        self.request(Method::POST, &path, Some(payload)).await
+        self.post(&path, payload).await
     }
 
     pub async fn get_guild_invites(&self, guild: &str) -> Result<Value> {
-        self.request(Method::GET, &guild_path(guild, &["invites"]), NO_BODY)
-            .await
+        self.get(&guild_path(guild, &["invites"])).await
     }
 
     pub async fn get_guild_webhooks(&self, guild: &str) -> Result<Value> {
-        self.request(Method::GET, &guild_path(guild, &["webhooks"]), NO_BODY)
+        self.get(&guild_path(guild, &["webhooks"])).await
+    }
+
+    pub async fn get_channel_webhooks(&self, guild: &str, channel: &str) -> Result<Value> {
+        self.get(&guild_path(guild, &["channels", channel, "webhooks"]))
             .await
+    }
+
+    pub async fn create_webhook(
+        &self,
+        guild: &str,
+        channel: &str,
+        payload: &Value,
+    ) -> Result<Value> {
+        let path = guild_path(guild, &["channels", channel, "webhooks"]);
+        self.post(&path, payload).await
     }
 
     /// Changes a webhook's `name` or `avatar_url`.
     pub async fn edit_webhook(&self, guild: &str, webhook: &str, payload: &Value) -> Result<Value> {
         let path = guild_path(guild, &["webhooks", webhook]);
-        self.request(Method::PATCH, &path, Some(payload)).await
+        self.patch(&path, payload).await
     }
 
     pub async fn delete_webhook(&self, guild: &str, webhook: &str) -> Result<()> {
         let path = guild_path(guild, &["webhooks", webhook]);
-        self.request_empty(Method::DELETE, &path, NO_BODY).await
+        self.delete(&path).await
     }
 
     pub async fn get_emojis(&self, guild: &str) -> Result<Value> {
-        self.request(Method::GET, &guild_path(guild, &["emojis"]), NO_BODY)
-            .await
+        self.get(&guild_path(guild, &["emojis"])).await
     }
 
     /// Gets the newest `limit` audit log entries, or those before the entry `before`.
@@ -298,17 +305,8 @@ impl RestClient {
         if let Some(before) = before {
             path.push_str(&format!("&before={}", seg(before)));
         }
-        self.request(Method::GET, &path, NO_BODY).await
+        self.get(&path).await
     }
-}
-
-fn guild_path(guild: &str, rest: &[&str]) -> String {
-    let mut path = format!("/bot/guilds/{}", seg(guild));
-    for segment in rest {
-        path.push('/');
-        path.push_str(&seg(segment));
-    }
-    path
 }
 
 fn overwrite_path(channel: &str, overwrite: &str) -> String {

@@ -1,22 +1,16 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
-use reqwest::{
-    header,
-    multipart::{Form, Part},
-    Method, RequestBuilder, Response, StatusCode,
-};
+use reqwest::{header, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tokio::time::{sleep_until, Instant};
 use url::Url;
 
-use crate::{
-    Error, FileUpload, Interaction, InteractionResponseType, Message, Result, User, EPHEMERAL,
-};
+use crate::{Error, Result, User};
 
 const MAX_RATE_LIMIT_RETRIES: u32 = 3;
 
@@ -60,12 +54,6 @@ impl RateLimits {
             *at = until.max(*at);
         }
     }
-}
-
-#[derive(serde::Deserialize)]
-struct MessagesResponse {
-    #[serde(default)]
-    messages: Vec<Message>,
 }
 
 impl RestClient {
@@ -132,7 +120,7 @@ impl RestClient {
         self.application_id = Some(id.into());
     }
 
-    fn application_id(&self) -> Result<&str> {
+    pub(crate) fn application_id(&self) -> Result<&str> {
         self.application_id.as_deref().filter(|id| !id.trim().is_empty()).ok_or_else(|| {
             Error::Configuration(
                 "application ID is required for slash-command endpoints; set it with ClientBuilder::application_id() or RestClient::set_application_id()".into(),
@@ -141,7 +129,7 @@ impl RestClient {
     }
 
     /// Sends a request, waiting out rate limits. `add_body` runs for every attempt.
-    async fn send(
+    pub(crate) async fn send(
         &self,
         method: Method,
         path: &str,
@@ -187,7 +175,7 @@ impl RestClient {
         self.rate_limits().blocked_until(route)
     }
 
-    fn rate_limits(&self) -> std::sync::MutexGuard<'_, RateLimits> {
+    fn rate_limits(&self) -> MutexGuard<'_, RateLimits> {
         self.rate_limits
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -202,6 +190,27 @@ impl RestClient {
         Self::decode(self.send(method, path, json_body(body)).await?).await
     }
 
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.request(Method::GET, path, None::<&Value>).await
+    }
+
+    pub(crate) async fn post<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {
+        self.request(Method::POST, path, Some(body)).await
+    }
+
+    pub(crate) async fn patch<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {
+        self.request(Method::PATCH, path, Some(body)).await
+    }
+
+    pub(crate) async fn put(&self, path: &str) -> Result<()> {
+        self.request_empty(Method::PUT, path, None::<&Value>).await
+    }
+
+    pub(crate) async fn delete(&self, path: &str) -> Result<()> {
+        self.request_empty(Method::DELETE, path, None::<&Value>)
+            .await
+    }
+
     pub(crate) async fn request_empty<B: Serialize>(
         &self,
         method: Method,
@@ -212,7 +221,7 @@ impl RestClient {
     }
 
     /// Like `send`, for calls whose response body is not needed.
-    async fn send_empty(
+    pub(crate) async fn send_empty(
         &self,
         method: Method,
         path: &str,
@@ -226,34 +235,16 @@ impl RestClient {
                 Error::Http(error) => Error::Http(error.without_url()),
                 other => other,
             })?;
-        let status = response.status();
-
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                body: response.text().await.unwrap_or_default(),
-            });
-        }
-
+        check_status(response).await?;
         Ok(())
     }
 
-    async fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
-        let status = response.status();
-
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                body: response.text().await.unwrap_or_default(),
-            });
-        }
-
+    pub(crate) async fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
+        let response = check_status(response).await?;
         // Some successful API operations return 204 No Content.
-        if status == reqwest::StatusCode::NO_CONTENT {
-            let empty = serde_json::json!(null);
-            return serde_json::from_value(empty).map_err(Error::from);
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(serde_json::from_value(Value::Null)?);
         }
-
         Ok(response.json::<T>().await?)
     }
 
@@ -270,504 +261,25 @@ impl RestClient {
         self.request(method, path, body).await
     }
 
-    /// Sends a message to a guild channel.
-    pub async fn create_message(
-        &self,
-        guild: &str,
-        channel: &str,
-        payload: &Value,
-    ) -> Result<Message> {
-        self.request(
-            Method::POST,
-            &format!(
-                "/bot/guilds/{}/channels/{}/messages",
-                seg(guild),
-                seg(channel)
-            ),
-            Some(payload),
-        )
-        .await
-    }
-
-    pub async fn edit_message(
-        &self,
-        guild: &str,
-        channel: &str,
-        message: &str,
-        payload: &Value,
-    ) -> Result<Message> {
-        self.request(
-            Method::PATCH,
-            &format!(
-                "/bot/guilds/{}/channels/{}/messages/{}",
-                seg(guild),
-                seg(channel),
-                seg(message)
-            ),
-            Some(payload),
-        )
-        .await
-    }
-
-    pub async fn delete_message(&self, guild: &str, channel: &str, message: &str) -> Result<()> {
-        self.request_empty::<Value>(
-            Method::DELETE,
-            &format!(
-                "/bot/guilds/{}/channels/{}/messages/{}",
-                seg(guild),
-                seg(channel),
-                seg(message)
-            ),
-            None,
-        )
-        .await
-    }
-
-    /// Gets channel messages. `query` may be `limit=50&before=123` or
-    /// `?limit=50&before=123`; parameters are re-encoded safely.
-    pub async fn get_messages(
-        &self,
-        guild: &str,
-        channel: &str,
-        query: Option<&str>,
-    ) -> Result<Vec<Message>> {
-        let mut path = format!(
-            "/bot/guilds/{}/channels/{}/messages",
-            seg(guild),
-            seg(channel)
-        );
-
-        if let Some(query) = query {
-            let raw = query.trim_start_matches('?');
-            let pairs: Vec<(String, String)> = url::form_urlencoded::parse(raw.as_bytes())
-                .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                .collect();
-
-            if !pairs.is_empty() {
-                let encoded = url::form_urlencoded::Serializer::new(String::new())
-                    .extend_pairs(pairs)
-                    .finish();
-                path.push('?');
-                path.push_str(&encoded);
-            }
-        }
-
-        let response: MessagesResponse = self.request(Method::GET, &path, None::<&Value>).await?;
-        Ok(response.messages)
-    }
-
-    pub async fn bulk_delete_messages(
-        &self,
-        guild: &str,
-        channel: &str,
-        ids: &[String],
-    ) -> Result<()> {
-        let body = serde_json::json!({ "messages": ids });
-        self.request_empty(
-            Method::POST,
-            &format!(
-                "/bot/guilds/{}/channels/{}/messages/bulk-delete",
-                seg(guild),
-                seg(channel)
-            ),
-            Some(&body),
-        )
-        .await
-    }
-
-    /// `emoji` is `:shortcode:` or `<:name:id>`. The official SDK converts Unicode emoji
-    /// to shortcodes before sending them; this method does not.
-    pub async fn add_reaction(
-        &self,
-        guild: &str,
-        channel: &str,
-        message: &str,
-        emoji: &str,
-    ) -> Result<()> {
-        let path = reaction_path(guild, channel, message, emoji);
-        self.request_empty::<Value>(Method::PUT, &path, None).await
-    }
-
-    /// Removes the bot's own reaction. `emoji` is written as in `add_reaction`.
-    pub async fn remove_reaction(
-        &self,
-        guild: &str,
-        channel: &str,
-        message: &str,
-        emoji: &str,
-    ) -> Result<()> {
-        let path = reaction_path(guild, channel, message, emoji);
-        self.request_empty::<Value>(Method::DELETE, &path, None)
-            .await
-    }
-
-    pub async fn pin_message(&self, guild: &str, channel: &str, message: &str) -> Result<()> {
-        self.request_empty::<Value>(
-            Method::PUT,
-            &format!(
-                "/bot/guilds/{}/channels/{}/pins/{}",
-                seg(guild),
-                seg(channel),
-                seg(message)
-            ),
-            None,
-        )
-        .await
-    }
-
-    pub async fn unpin_message(&self, guild: &str, channel: &str, message: &str) -> Result<()> {
-        self.request_empty::<Value>(
-            Method::DELETE,
-            &format!(
-                "/bot/guilds/{}/channels/{}/pins/{}",
-                seg(guild),
-                seg(channel),
-                seg(message)
-            ),
-            None,
-        )
-        .await
+    pub async fn current_user(&self) -> Result<User> {
+        self.get("/bot/users/@me").await
     }
 
     pub async fn get_user(&self, user: &str) -> Result<User> {
-        self.request(
-            Method::GET,
-            &format!("/bot/users/{}", seg(user)),
-            None::<&Value>,
-        )
-        .await
+        self.get(&format!("/bot/users/{}", seg(user))).await
     }
+}
 
-    pub async fn current_user(&self) -> Result<User> {
-        self.request(Method::GET, "/bot/users/@me", None::<&Value>)
-            .await
+/// Turns an error status into [`Error::Api`].
+async fn check_status(response: Response) -> Result<Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
     }
-
-    pub async fn get_invite(&self, code: &str) -> Result<Value> {
-        self.request(
-            Method::GET,
-            &format!("/bot/invites/{}", seg(code)),
-            None::<&Value>,
-        )
-        .await
-    }
-
-    pub async fn delete_invite(&self, code: &str) -> Result<()> {
-        self.request_empty::<Value>(Method::DELETE, &format!("/bot/invites/{}", seg(code)), None)
-            .await
-    }
-
-    /// Sends a DM to a user.
-    pub async fn create_dm_message(&self, user: &str, payload: &Value) -> Result<Message> {
-        let mut body = payload.clone();
-        let object = body.as_object_mut().ok_or_else(|| {
-            Error::Configuration("DM message payload must be a JSON object".into())
-        })?;
-        object.insert(
-            "recipient_user_id".to_owned(),
-            Value::String(user.to_owned()),
-        );
-
-        self.request(Method::POST, "/bot/dm", Some(&body)).await
-    }
-
-    /// Sends a DM to an existing DM channel.
-    pub async fn create_dm_message_to_channel(
-        &self,
-        channel: &str,
-        payload: &Value,
-    ) -> Result<Message> {
-        self.request(
-            Method::POST,
-            &format!("/bot/dm/{}", seg(channel)),
-            Some(payload),
-        )
-        .await
-    }
-
-    /// Always fails, and is only here for compatibility. Jubbio's bot SDK has no way to
-    /// create a DM channel by itself; it sends DMs straight to `/bot/dm`.
-    pub async fn create_dm(&self, _user: &str) -> Result<Value> {
-        Err(Error::Unsupported(
-            "creating a DM channel separately; use create_dm_message instead",
-        ))
-    }
-
-    pub async fn get_channel_webhooks(&self, guild: &str, channel: &str) -> Result<Value> {
-        self.request(
-            Method::GET,
-            &format!(
-                "/bot/guilds/{}/channels/{}/webhooks",
-                seg(guild),
-                seg(channel)
-            ),
-            None::<&Value>,
-        )
-        .await
-    }
-
-    pub async fn create_webhook(
-        &self,
-        guild: &str,
-        channel: &str,
-        payload: &Value,
-    ) -> Result<Value> {
-        self.request(
-            Method::POST,
-            &format!(
-                "/bot/guilds/{}/channels/{}/webhooks",
-                seg(guild),
-                seg(channel)
-            ),
-            Some(payload),
-        )
-        .await
-    }
-
-    /// Sends a message with files to a guild channel.
-    pub async fn create_message_with_files(
-        &self,
-        guild: &str,
-        channel: &str,
-        payload: &Value,
-        files: &[FileUpload],
-    ) -> Result<Message> {
-        let path = format!(
-            "/bot/guilds/{}/channels/{}/messages",
-            seg(guild),
-            seg(channel)
-        );
-        let body = |req| form_body(req, payload, files, |_| "files".into());
-        Self::decode(self.send(Method::POST, &path, body).await?).await
-    }
-
-    /// Sends a DM with files directly to a user.
-    pub async fn create_dm_message_with_files(
-        &self,
-        user: &str,
-        payload: &Value,
-        files: &[FileUpload],
-    ) -> Result<Message> {
-        let payload = with_field(payload, "recipient_user_id", user)?;
-        let body = |req| form_body(req, &payload, files, |_| "files".into());
-        Self::decode(self.send(Method::POST, "/bot/dm", body).await?).await
-    }
-
-    /// Sends a DM with files to an existing DM channel.
-    pub async fn create_dm_message_to_channel_with_files(
-        &self,
-        channel: &str,
-        payload: &Value,
-        files: &[FileUpload],
-    ) -> Result<Message> {
-        let path = format!("/bot/dm/{}", seg(channel));
-        let body = |req| form_body(req, payload, files, |_| "files".into());
-        Self::decode(self.send(Method::POST, &path, body).await?).await
-    }
-
-    /// Sends the initial response to an interaction.
-    pub async fn create_interaction_response(
-        &self,
-        interaction: &Interaction,
-        kind: InteractionResponseType,
-        data: Option<&Value>,
-    ) -> Result<()> {
-        let mut body = serde_json::json!({ "type": kind as u8 });
-        if let Some(data) = data {
-            body["data"] = data.clone();
-        }
-        self.request_empty(
-            Method::POST,
-            &format!(
-                "/interactions/{}/{}/callback",
-                seg(&interaction.id),
-                seg(&interaction.token)
-            ),
-            Some(&body),
-        )
-        .await
-    }
-
-    /// Buys time: acknowledges the interaction so you can answer it later with
-    /// `edit_interaction_response`.
-    pub async fn defer_interaction(
-        &self,
-        interaction: &Interaction,
-        ephemeral: bool,
-    ) -> Result<()> {
-        let data = ephemeral.then(|| serde_json::json!({ "flags": EPHEMERAL }));
-        self.create_interaction_response(
-            interaction,
-            InteractionResponseType::DeferredChannelMessage,
-            data.as_ref(),
-        )
-        .await
-    }
-
-    /// Replaces the initial response. `ephemeral` must match the initial response.
-    pub async fn edit_interaction_response(
-        &self,
-        interaction: &Interaction,
-        payload: &Value,
-        ephemeral: bool,
-    ) -> Result<()> {
-        let mut body = payload.clone();
-        let object = body.as_object_mut().ok_or_else(|| {
-            Error::Configuration("interaction response payload must be a JSON object".into())
-        })?;
-
-        if ephemeral {
-            let flags = object.get("flags").and_then(Value::as_u64).unwrap_or(0);
-            object.insert("flags".into(), (flags | u64::from(EPHEMERAL)).into());
-        } else if let (Some(guild), Some(channel)) =
-            (&interaction.guild_id, &interaction.channel_id)
-        {
-            // As in the official SDK: a public deferred response has no message to edit
-            // yet, so Jubbio matches a new channel message by its interaction ID.
-            object.insert("interaction_id".into(), interaction.id.as_str().into());
-            return self
-                .request_empty(
-                    Method::POST,
-                    &format!(
-                        "/bot/guilds/{}/channels/{}/messages",
-                        seg(guild),
-                        seg(channel)
-                    ),
-                    Some(&body),
-                )
-                .await;
-        }
-
-        self.request_empty(
-            Method::PATCH,
-            &format!("{}/messages/@original", interaction_webhook(interaction)),
-            Some(&body),
-        )
-        .await
-    }
-
-    pub async fn delete_interaction_response(&self, interaction: &Interaction) -> Result<()> {
-        self.request_empty::<Value>(
-            Method::DELETE,
-            &format!("{}/messages/@original", interaction_webhook(interaction)),
-            None,
-        )
-        .await
-    }
-
-    /// Sends another message after the initial response.
-    pub async fn create_followup(&self, interaction: &Interaction, payload: &Value) -> Result<()> {
-        self.request_empty(
-            Method::POST,
-            &interaction_webhook(interaction),
-            Some(payload),
-        )
-        .await
-    }
-
-    /// Sends another message with files after the initial response.
-    pub async fn create_followup_with_files(
-        &self,
-        interaction: &Interaction,
-        payload: &Value,
-        files: &[FileUpload],
-    ) -> Result<()> {
-        let path = interaction_webhook(interaction);
-        let body = |req| form_body(req, payload, files, |index| format!("files[{index}]"));
-        self.send_empty(Method::POST, &path, body).await
-    }
-
-    /// Answers a publicly deferred interaction with files. The initial response itself
-    /// cannot carry files, so call `defer_interaction` first.
-    pub async fn edit_interaction_response_with_files(
-        &self,
-        interaction: &Interaction,
-        payload: &Value,
-        files: &[FileUpload],
-    ) -> Result<()> {
-        // As in the official SDK: outside a guild only a follow-up can carry files.
-        let (Some(guild), Some(channel)) = (&interaction.guild_id, &interaction.channel_id) else {
-            return self
-                .create_followup_with_files(interaction, payload, files)
-                .await;
-        };
-        let payload = with_field(payload, "interaction_id", &interaction.id)?;
-        self.create_message_with_files(guild, channel, &payload, files)
-            .await
-            .map(drop)
-    }
-
-    /// Replaces all global commands with these.
-    pub async fn register_global_commands(&self, commands: &Value) -> Result<Value> {
-        let app_id = self.application_id()?;
-        self.request(
-            Method::PUT,
-            &format!("/applications/{}/commands", seg(app_id)),
-            Some(commands),
-        )
-        .await
-    }
-
-    /// Replaces all of a server's commands with these.
-    pub async fn register_guild_commands(&self, guild: &str, commands: &Value) -> Result<Value> {
-        let app_id = self.application_id()?;
-        self.request(
-            Method::PUT,
-            &format!(
-                "/applications/{}/guilds/{}/commands",
-                seg(app_id),
-                seg(guild)
-            ),
-            Some(commands),
-        )
-        .await
-    }
-
-    /// Adds one global command and keeps the others.
-    pub async fn create_global_command(&self, command: &Value) -> Result<Value> {
-        let path = format!("/applications/{}/commands", seg(self.application_id()?));
-        self.request(Method::POST, &path, Some(command)).await
-    }
-
-    /// Adds one command to a server and keeps its other commands.
-    pub async fn create_guild_command(&self, guild: &str, command: &Value) -> Result<Value> {
-        let path = self.guild_commands_path(guild)?;
-        self.request(Method::POST, &path, Some(command)).await
-    }
-
-    pub async fn get_global_commands(&self) -> Result<Value> {
-        let path = format!("/applications/{}/commands", seg(self.application_id()?));
-        self.request(Method::GET, &path, None::<&Value>).await
-    }
-
-    pub async fn get_guild_commands(&self, guild: &str) -> Result<Value> {
-        let path = self.guild_commands_path(guild)?;
-        self.request(Method::GET, &path, None::<&Value>).await
-    }
-
-    pub async fn delete_guild_command(&self, guild: &str, command: &str) -> Result<()> {
-        let path = format!("{}/{}", self.guild_commands_path(guild)?, seg(command));
-        self.request_empty::<Value>(Method::DELETE, &path, None)
-            .await
-    }
-
-    fn guild_commands_path(&self, guild: &str) -> Result<String> {
-        Ok(format!(
-            "/applications/{}/guilds/{}/commands",
-            seg(self.application_id()?),
-            seg(guild)
-        ))
-    }
-
-    pub async fn delete_global_command(&self, command: &str) -> Result<()> {
-        let app_id = self.application_id()?;
-        self.request_empty::<Value>(
-            Method::DELETE,
-            &format!("/applications/{}/commands/{}", seg(app_id), seg(command)),
-            None,
-        )
-        .await
-    }
+    Err(Error::Api {
+        status: status.as_u16(),
+        body: response.text().await.unwrap_or_default(),
+    })
 }
 
 fn json_body<B: Serialize>(
@@ -781,80 +293,13 @@ fn json_body<B: Serialize>(
     }
 }
 
-/// Encodes a message payload and files as the multipart form Jubbio expects: plain
-/// text for strings, JSON for everything else.
-fn form_body(
-    req: RequestBuilder,
-    payload: &Value,
-    files: &[FileUpload],
-    file_field: impl Fn(usize) -> String,
-) -> Result<RequestBuilder> {
-    let object = payload
-        .as_object()
-        .ok_or_else(|| Error::Configuration("message payload must be a JSON object".into()))?;
-    let mut form = Form::new();
-
-    for (name, value) in object {
-        form = match (name.as_str(), value) {
-            (_, Value::Null) => form,
-            // Forms name the replied-to message directly.
-            ("message_reference", value) => match value["message_id"].as_str() {
-                Some(id) => form.text("reply_to_id", id.to_owned()),
-                None => {
-                    return Err(Error::Configuration(
-                        "message_reference needs a string message_id".into(),
-                    ))
-                }
-            },
-            (_, Value::String(text)) => form.text(name.clone(), text.clone()),
-            (_, value) => form.text(name.clone(), value.to_string()),
-        };
-    }
-
-    for (index, file) in files.iter().enumerate() {
-        let part = Part::bytes(file.data.clone())
-            .file_name(file.name.clone())
-            .mime_str(&file.content_type)?;
-        form = form.part(file_field(index), part);
-    }
-    Ok(req.multipart(form))
-}
-
-fn with_field(payload: &Value, name: &str, value: &str) -> Result<Value> {
-    let mut payload = payload.clone();
-    payload
-        .as_object_mut()
-        .ok_or_else(|| Error::Configuration("message payload must be a JSON object".into()))?
-        .insert(name.to_owned(), value.into());
-    Ok(payload)
-}
-
-fn reaction_path(guild: &str, channel: &str, message: &str, emoji: &str) -> String {
-    format!(
-        "/bot/guilds/{}/channels/{}/messages/{}/reactions/{}/@me",
-        seg(guild),
-        seg(channel),
-        seg(message),
-        seg(emoji)
-    )
-}
-
-fn interaction_webhook(interaction: &Interaction) -> String {
-    format!(
-        "/interactions/webhooks/{}/{}",
-        seg(&interaction.application_id),
-        seg(&interaction.token)
-    )
-}
-
 /// Groups paths that differ only in numeric IDs, as the official SDK does.
 fn rate_limit_route(method: &Method, path: &str) -> String {
     let path = path.split('?').next().unwrap_or_default();
     let segments: Vec<&str> = path
         .split('/')
         .map(|segment| {
-            let numeric = !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit());
-            if numeric {
+            if !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()) {
                 ":id"
             } else {
                 segment
@@ -877,6 +322,16 @@ fn parse_rate_limit(headers: &header::HeaderMap, body: &str) -> (bool, Duration)
         .unwrap_or(Duration::from_secs(1))
         .clamp(Duration::from_millis(10), Duration::from_secs(24 * 60 * 60));
     (global, wait)
+}
+
+/// Joins `/bot/guilds/{guild}` and the escaped segments in `rest`.
+pub(crate) fn guild_path(guild: &str, rest: &[&str]) -> String {
+    let mut path = format!("/bot/guilds/{}", seg(guild));
+    for segment in rest {
+        path.push('/');
+        path.push_str(&seg(segment));
+    }
+    path
 }
 
 /// Percent-encodes one path segment so user-provided values cannot alter the

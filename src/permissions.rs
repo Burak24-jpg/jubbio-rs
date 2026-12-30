@@ -30,17 +30,21 @@ impl Permissions {
     pub const fn from_bits(bits: u64) -> Self {
         Self(bits)
     }
+
     pub const fn bits(self) -> u64 {
         self.0
     }
+
     /// Whether every bit of `other` is set. Administrators get no special treatment.
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
+
     /// Whether these permissions allow `other`. Administrators may do everything.
     pub const fn allows(self, other: Self) -> bool {
         self.contains(Self::ADMINISTRATOR) || self.contains(other)
     }
+
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -55,6 +59,7 @@ impl Serialize for Permissions {
 
 impl BitOr for Permissions {
     type Output = Self;
+
     fn bitor(self, other: Self) -> Self {
         self.union(other)
     }
