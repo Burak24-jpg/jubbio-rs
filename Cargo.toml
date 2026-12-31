@@ -1,6 +1,6 @@
 [package]
 name = "jubbio-rs"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Unofficial asynchronous Rust SDK for the Jubbio platform"
 license = "MIT"
@@ -14,7 +14,7 @@ exclude = [".github/"]
 default = ["gateway"]
 gateway = ["dep:tokio-tungstenite", "dep:futures-util"]
 # Downloads and links the native LiveKit WebRTC library.
-voice = ["gateway", "dep:livekit", "tokio/io-util"]
+voice = ["gateway", "dep:livekit", "tokio/io-util", "tokio/process"]
 
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
@@ -40,6 +40,10 @@ required-features = ["gateway"]
 
 [[example]]
 name = "voice_bot"
+required-features = ["voice"]
+
+[[example]]
+name = "music_bot"
 required-features = ["voice"]
 
 [[test]]

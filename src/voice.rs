@@ -4,6 +4,8 @@
 //! the resulting [`Event::VoiceServerUpdate`](crate::Event::VoiceServerUpdate) to
 //! [`VoiceConnection::connect`]. A later update for the same server replaces the
 //! connection: connect again and drop the old one.
+//!
+//! [`Player`] adds a queue, pause, skip and volume on top of a connection.
 
 use std::time::Duration;
 
@@ -21,6 +23,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+pub use crate::player::{Player, PlayerEvent, Track};
 use crate::{Error, Result, VoiceServer};
 
 /// Sample rate of the audio passed to [`VoiceConnection::play_pcm`].
@@ -29,7 +32,7 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: u32 = 2;
 
 const SAMPLES_PER_FRAME: u32 = 960; // 20 ms
-const FRAME_BYTES: usize = (SAMPLES_PER_FRAME * CHANNELS) as usize * 2;
+pub(crate) const FRAME_BYTES: usize = (SAMPLES_PER_FRAME * CHANNELS) as usize * 2;
 const QUEUE_MS: u32 = 200;
 /// Default bitrate limit of a Jubbio voice channel.
 const BITRATE: u64 = 64_000;
@@ -79,23 +82,29 @@ impl VoiceConnection {
     /// Drop the future to stop early. Play one stream at a time.
     pub async fn play_pcm(&self, mut audio: impl AsyncRead + Unpin) -> Result<()> {
         while let Some(samples) = read_frame(&mut audio).await? {
-            if self.room.connection_state() == ConnectionState::Disconnected {
-                return Err(Error::Voice("disconnected from LiveKit".into()));
-            }
-            let frame = AudioFrame {
-                data: samples.into(),
-                sample_rate: SAMPLE_RATE,
-                num_channels: CHANNELS,
-                samples_per_channel: SAMPLES_PER_FRAME,
-            };
-            // Waits while the queue is full, which paces playback.
-            self.source
-                .capture_frame(&frame)
-                .await
-                .map_err(voice_error)?;
+            self.play_frame(samples).await?;
         }
         sleep(Duration::from_millis(QUEUE_MS.into())).await;
         Ok(())
+    }
+
+    /// Queues 20 ms of audio. Waits while the queue is full, which paces playback.
+    pub(crate) async fn play_frame(&self, samples: Vec<i16>) -> Result<()> {
+        if self.room.connection_state() == ConnectionState::Disconnected {
+            return Err(Error::Voice("disconnected from LiveKit".into()));
+        }
+        let frame = AudioFrame {
+            data: samples.into(),
+            sample_rate: SAMPLE_RATE,
+            num_channels: CHANNELS,
+            samples_per_channel: SAMPLES_PER_FRAME,
+        };
+        self.source.capture_frame(&frame).await.map_err(voice_error)
+    }
+
+    /// Drops the audio that is queued but not played yet.
+    pub(crate) fn clear_queue(&self) {
+        self.source.clear_buffer();
     }
 
     /// The LiveKit room, for anything beyond playback.
@@ -110,7 +119,7 @@ impl VoiceConnection {
 }
 
 /// Reads 20 ms of audio, padding the last frame with silence.
-async fn read_frame(audio: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<i16>>> {
+pub(crate) async fn read_frame(audio: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<i16>>> {
     let mut bytes = [0; FRAME_BYTES];
     let mut filled = 0;
     while filled < FRAME_BYTES {

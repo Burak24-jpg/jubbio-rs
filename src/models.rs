@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::permissions::Permissions;
+use crate::{
+    builders::{action_row, EmbedBuilder},
+    permissions::Permissions,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Message {
@@ -383,6 +386,36 @@ impl CreateMessage {
             content: Some(content.into()),
             ..Default::default()
         }
+    }
+
+    pub fn embed(mut self, embed: EmbedBuilder) -> Self {
+        self.embeds.get_or_insert_default().push(embed.build());
+        self
+    }
+
+    /// Adds a row of up to five buttons, or of one select menu.
+    pub fn row(mut self, components: Vec<Value>) -> Self {
+        let row = action_row(components);
+        self.components.get_or_insert_default().push(row);
+        self
+    }
+}
+
+impl From<&str> for CreateMessage {
+    fn from(content: &str) -> Self {
+        Self::new(content)
+    }
+}
+
+impl From<String> for CreateMessage {
+    fn from(content: String) -> Self {
+        Self::new(content)
+    }
+}
+
+impl From<EmbedBuilder> for CreateMessage {
+    fn from(embed: EmbedBuilder) -> Self {
+        Self::default().embed(embed)
     }
 }
 

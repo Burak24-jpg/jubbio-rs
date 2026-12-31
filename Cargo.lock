@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "jubbio-rs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures-util",
  "livekit",

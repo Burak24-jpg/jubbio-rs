@@ -5,6 +5,7 @@
 pub mod builders;
 pub mod client;
 pub mod collectors;
+pub mod commands;
 pub mod error;
 pub mod events;
 mod guilds;
@@ -12,6 +13,8 @@ mod interactions;
 mod messages;
 pub mod models;
 pub mod permissions;
+#[cfg(feature = "voice")]
+mod player;
 pub mod rest;
 pub mod sharding;
 #[cfg(feature = "voice")]

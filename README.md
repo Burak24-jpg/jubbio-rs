@@ -11,10 +11,11 @@ This is a community project. It isn't made, sponsored or endorsed by Jubbio, and
 - **Messages:** send, edit, delete, bulk delete and list them, attach files, pin, and add reactions. Reactions need the `:shortcode:` form of an emoji.
 - **DMs:** to a user, or to a DM channel you already have.
 - **Slash commands:** add, list, replace and delete them, globally or per server. You need the application ID for these.
+- **Commands:** write one function per slash command, button, menu or modal, and answer with `ctx.reply("Hi!")`.
 - **Interactions:** reply, defer, edit, delete and follow up, with files if you want. There are helpers for reading command options, select menus and modals.
 - **Server management:** channels and their permissions, roles, members, timeouts, kicks, bans, invites, webhooks and the audit log.
 - **Gateway:** typed events, intents, heartbeats and automatic reconnects. Rarer events arrive as `Event::Other`.
-- **Voice:** join a channel, play audio, leave. It's behind the `voice` feature.
+- **Voice:** join a channel, play audio, leave. The player has a queue, pause, skip and volume. It's behind the `voice` feature.
 - **Builders** for embeds, buttons, select menus, modals, text inputs and slash commands. They produce plain JSON.
 
 If Jubbio rate-limits a request, the client waits and tries again, up to three times.
@@ -25,7 +26,7 @@ Some things are missing. A dropped gateway connection can't be resumed, and the 
 
 ### How well tested is it?
 
-I followed the source of the official `@jubbio/core` 2.0.1 and `@jubbio/voice` 2.0.6 packages, and the tests run against local mock servers. On the real API, I've confirmed logging in, connecting to the gateway, registering a slash command and replying to it. **Channel messages, file uploads, server management and voice haven't been tried there yet**, so expect some rough edges.
+I followed the source of the official `@jubbio/core` 2.0.1 and `@jubbio/voice` 2.0.6 packages, and the tests run against local mock servers. On the real API, I've confirmed logging in, connecting to the gateway, registering a slash command and replying to it. **Channel messages, file uploads, server management, voice and the music player haven't been tried there yet**, so expect some rough edges.
 
 ## Install
 
@@ -56,6 +57,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Keep the token in an environment variable, and keep it out of commits and bug reports.
 
+## Slash commands and buttons
+
+```rust
+use jubbio_rs::{
+    builders::SlashCommandBuilder,
+    commands::{Commands, Context, HandlerResult},
+    Client,
+};
+
+async fn ping(ctx: Context) -> HandlerResult {
+    ctx.reply("Pong!").await?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = Client::builder(std::env::var("JUBBIO_TOKEN")?).build()?;
+    Commands::new()
+        .command(SlashCommandBuilder::new("ping", "Replies with Pong!"), ping)
+        .run(client, Some("GUILD_ID"))
+        .await?;
+    Ok(())
+}
+```
+
+`run` connects, registers the commands and calls your functions. Pass `None` instead of a server ID to register them globally.
+
+- `ctx.reply(...)` takes text, an embed or a `CreateMessage` with buttons. `ctx.reply_private(...)` shows the answer only to the user.
+- If your code needs more than a moment, call `ctx.defer()` first and `ctx.reply(...)` when you're done.
+- `ctx.show_modal(...)` opens a form, and `ctx.update(...)` changes the message a button is on.
+- `.component("close", close)` handles a button or menu, `.modal("form", form)` a submitted form. A button with the ID `close:42` also goes to `close`, and `ctx.argument()` gives you the `42`.
+- `Commands::with_state(...)` shares your own data, such as a database connection, with every function as `ctx.state`.
+
+If your bot also needs other events, keep your own event loop and call `commands.register(...)` and `commands.dispatch(...)` from it. `examples/music_bot.rs` does that.
+
 ## Listening for events
 
 ```rust
@@ -83,7 +119,7 @@ Heartbeats and reconnects happen in the background. A reconnect starts a new ses
 
 Jubbio has to approve your bot before it can use `GUILD_MEMBERS`, `GUILD_PRESENCES` or `MESSAGE_CONTENT`.
 
-For complete bots, look at `examples/gateway_bot.rs`, which answers `/ping`, and `examples/ticket_bot.rs`, a support bot that opens private channels from a button. If you'd rather speak the protocol yourself, `GatewayConnection` is the bare WebSocket.
+For complete bots, look at `examples/gateway_bot.rs`, which answers `/ping`, `examples/ticket_bot.rs`, a support bot that opens private channels from a button, and `examples/music_bot.rs`, which plays files in a voice channel. If you'd rather speak the protocol yourself, `GatewayConnection` is the bare WebSocket.
 
 ## Sending files
 
@@ -127,6 +163,22 @@ To play something:
 cargo run --features voice --example voice_bot -- song.mp3
 ```
 
+For more than one file, hand the connection to a `Player`. It plays its queue in the background:
+
+```rust
+let (player, mut events) = Player::new(voice);
+player.add(Track::file("My song", "music/song.mp3"));
+player.set_volume(0.5);
+```
+
+There's also `pause`, `resume`, `skip`, `stop`, `queue` and `now_playing`, and `events` tells you when a track starts, ends or fails. `Track::file` needs `ffmpeg` on the PATH. Don't pass it text that users typed, because `ffmpeg` would open any file or address they name.
+
+`examples/music_bot.rs` plays the files in a `music` folder with `/play`, `/queue` and `/volume`:
+
+```bash
+cargo run --features voice --example music_bot
+```
+
 ## Checking your token
 
 This only calls `GET /bot/users/@me`, so it won't send a message or change anything on a server. In PowerShell:
@@ -140,7 +192,7 @@ Don't paste your token into chats, source files, screenshots or public repositor
 
 ## Application ID
 
-Slash commands need your application ID. Either pass it to the builder with `application_id("YOUR_APPLICATION_ID")`, or take it from the `READY` event like the example bots do:
+Slash commands need your application ID. `Commands::run` finds it by itself. Otherwise, either pass it to the builder with `application_id("YOUR_APPLICATION_ID")`, or take it from the `READY` event like `examples/ticket_bot.rs` does:
 
 ```rust
 client.rest.set_application_id(ready.application.id);

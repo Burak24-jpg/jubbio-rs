@@ -11,10 +11,11 @@ Bu bir topluluk projesi. Jubbio tarafından yapılmadı, desteklenmiyor ve onayl
 - **Mesajlar:** gönderme, düzenleme, silme, toplu silme, listeleme, dosya ekleme, sabitleme ve tepki verme. Tepkilerde emojinin `:shortcode:` hâlini kullanman gerekiyor.
 - **DM'ler:** bir kullanıcıya ya da zaten açık olan bir DM kanalına.
 - **Slash komutları:** genel veya sunucuya özel komut ekleme, listeleme, değiştirme ve silme. Bunlar için uygulama ID'si lazım.
+- **Komut sistemi:** her slash komutu, buton, menü ya da modal için bir fonksiyon yazıp `ctx.reply("Selam!")` ile cevap verirsin.
 - **Etkileşimler:** cevap verme, erteleme, cevabı düzenleme veya silme, ardından yeni mesaj gönderme. Dosya da ekleyebilirsin. Komut seçeneklerini, menüleri ve modalları okumak için hazır metotlar var.
 - **Sunucu yönetimi:** kanallar ve izinleri, roller, üyeler, susturma, atma, banlama, davetler, webhook'lar ve denetim kaydı.
 - **Gateway:** tipli olaylar, intent'ler, heartbeat ve otomatik yeniden bağlanma. Daha seyrek görülen olaylar `Event::Other` olarak gelir.
-- **Ses:** kanala katılma, ses çalma, ayrılma. `voice` özelliğini açman gerekiyor.
+- **Ses:** kanala katılma, ses çalma, ayrılma. Çalarda şarkı sırası, duraklatma, geçme ve ses seviyesi var. `voice` özelliğini açman gerekiyor.
 - **Builder'lar:** embed, buton, menü, modal, metin kutusu ve slash komutu için. Hepsi düz JSON üretir.
 
 Jubbio bir isteği hız sınırına takarsa istemci bekleyip en fazla üç kez yeniden dener.
@@ -25,7 +26,7 @@ Eksikler de var. Kopan bir gateway bağlantısı kaldığı yerden devam ettiril
 
 ### Ne kadar test edildi?
 
-Resmî `@jubbio/core` 2.0.1 ve `@jubbio/voice` 2.0.6 paketlerinin kaynak kodunu takip ettim. Testler bilgisayardaki sahte sunucularla çalışıyor. Gerçek API'de girişi, gateway bağlantısını, slash komutu kaydetmeyi ve komuta cevap vermeyi doğruladım. **Kanala mesaj gönderme, dosya yükleme, sunucu yönetimi ve ses orada henüz denenmedi**, yani pürüz çıkabilir.
+Resmî `@jubbio/core` 2.0.1 ve `@jubbio/voice` 2.0.6 paketlerinin kaynak kodunu takip ettim. Testler bilgisayardaki sahte sunucularla çalışıyor. Gerçek API'de girişi, gateway bağlantısını, slash komutu kaydetmeyi ve komuta cevap vermeyi doğruladım. **Kanala mesaj gönderme, dosya yükleme, sunucu yönetimi, ses ve müzik çalar orada henüz denenmedi**, yani pürüz çıkabilir.
 
 ## Kurulum
 
@@ -56,6 +57,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Token'ı ortam değişkeninde tut. Commit'lere ve hata bildirimlerine koyma.
 
+## Slash komutları ve butonlar
+
+```rust
+use jubbio_rs::{
+    builders::SlashCommandBuilder,
+    commands::{Commands, Context, HandlerResult},
+    Client,
+};
+
+async fn ping(ctx: Context) -> HandlerResult {
+    ctx.reply("Pong!").await?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = Client::builder(std::env::var("JUBBIO_TOKEN")?).build()?;
+    Commands::new()
+        .command(SlashCommandBuilder::new("ping", "Replies with Pong!"), ping)
+        .run(client, Some("GUILD_ID"))
+        .await?;
+    Ok(())
+}
+```
+
+`run` bağlanır, komutları kaydeder ve fonksiyonlarını çağırır. Komutları genel olarak kaydetmek istersen sunucu ID'si yerine `None` ver.
+
+- `ctx.reply(...)` yazı, embed ya da butonlu bir `CreateMessage` alır. `ctx.reply_private(...)` cevabı sadece kullanıcıya gösterir.
+- İşin biraz sürecekse önce `ctx.defer()`, bitince `ctx.reply(...)` çağır.
+- `ctx.show_modal(...)` form açar, `ctx.update(...)` butonun bulunduğu mesajı değiştirir.
+- `.component("close", close)` bir butonu ya da menüyü, `.modal("form", form)` gönderilen formu karşılar. ID'si `close:42` olan buton da `close` fonksiyonuna gider, `42`'yi `ctx.argument()` ile alırsın.
+- `Commands::with_state(...)` veritabanı bağlantısı gibi kendi verini her fonksiyona `ctx.state` olarak verir.
+
+Botun başka olaylara da ihtiyaç duyuyorsa kendi döngünü yaz, içinden `commands.register(...)` ve `commands.dispatch(...)` çağır. `examples/music_bot.rs` böyle çalışıyor.
+
 ## Olayları dinleme
 
 ```rust
@@ -83,7 +119,7 @@ Heartbeat ve yeniden bağlanma arka planda hallediliyor. Yeniden bağlanınca ye
 
 `GUILD_MEMBERS`, `GUILD_PRESENCES` ve `MESSAGE_CONTENT` kullanabilmek için Jubbio'nun botunu onaylaması gerekiyor.
 
-Baştan sona çalışan bot örnekleri için `examples/gateway_bot.rs` (`/ping` komutuna cevap verir) ve `examples/ticket_bot.rs` (butonla özel kanal açan destek botu) dosyalarına bak. Protokolü kendin yönetmek istersen `GatewayConnection` sana çıplak WebSocket'i verir.
+Baştan sona çalışan bot örnekleri için `examples/gateway_bot.rs` (`/ping` komutuna cevap verir), `examples/ticket_bot.rs` (butonla özel kanal açan destek botu) ve `examples/music_bot.rs` (ses kanalında dosya çalar) dosyalarına bak. Protokolü kendin yönetmek istersen `GatewayConnection` sana çıplak WebSocket'i verir.
 
 ## Dosya gönderme
 
@@ -127,6 +163,22 @@ Bir şey çalmak için:
 cargo run --features voice --example voice_bot -- song.mp3
 ```
 
+Birden fazla dosya çalacaksan bağlantıyı bir `Player`'a ver. Sıradakileri arka planda çalar:
+
+```rust
+let (player, mut events) = Player::new(voice);
+player.add(Track::file("My song", "music/song.mp3"));
+player.set_volume(0.5);
+```
+
+`pause`, `resume`, `skip`, `stop`, `queue` ve `now_playing` de var. Bir parça başlayınca, bitince ya da çalınamayınca `events` haber verir. `Track::file` için `ffmpeg`'in PATH'te olması gerekiyor. Kullanıcıların yazdığı metni ona doğrudan verme, çünkü `ffmpeg` yazdıkları her dosyayı ya da adresi açar.
+
+`examples/music_bot.rs`, `music` klasöründeki dosyaları `/play`, `/queue` ve `/volume` komutlarıyla çalıyor:
+
+```bash
+cargo run --features voice --example music_bot
+```
+
 ## Token'ını kontrol etme
 
 Bu örnek sadece `GET /bot/users/@me` isteği atar. Mesaj göndermez, sunucuda bir şey değiştirmez. PowerShell'de:
@@ -140,7 +192,7 @@ Token'ını sohbetlere, kaynak dosyalara, ekran görüntülerine veya herkese a�
 
 ## Uygulama ID'si
 
-Slash komutları uygulama ID'ni ister. Ya builder'a `application_id("YOUR_APPLICATION_ID")` ile ver ya da örnek botlardaki gibi `READY` olayından al:
+Slash komutları uygulama ID'ni ister. `Commands::run` bunu kendisi bulur. Onu kullanmıyorsan ya builder'a `application_id("YOUR_APPLICATION_ID")` ile ver ya da `examples/ticket_bot.rs`'teki gibi `READY` olayından al:
 
 ```rust
 client.rest.set_application_id(ready.application.id);

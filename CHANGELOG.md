@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- Added `commands::Commands`: write one function per slash command, button, menu or modal, and `run` takes care of connecting, registering and calling them.
+- Added `commands::Context` with `reply`, `reply_private`, `defer`, `update` and `show_modal`, so you don't have to write the JSON yourself.
+- Added `voice::Player` with a queue, pause, resume, skip, stop and volume. `Track::file` plays anything `ffmpeg` can open.
+- `CreateMessage` can now be made from text or an embed, and has `embed` and `row` methods.
+- Added the `music_bot` example, and `gateway_bot` now uses `Commands`.
+- Split the REST code into smaller files. A few error messages are worded differently.
+
 ## 0.4.0
 
 - Bots can now connect to the gateway with `Client::gateway`. It handles identify, intents, sharding, heartbeats, reconnects and event dispatch.
